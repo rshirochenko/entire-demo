@@ -56,6 +56,33 @@ cargo run
 
 Run its tests with `cargo test`.
 
+### Currency conversion (Rust only)
+
+```bash
+curl 'http://localhost:3000/convert?from=USD&to=EUR&amount=100'
+# {"from":"USD","to":"EUR","amount":"100","rate":"0.91704","converted_amount":"91.704","rate_date":"2026-12-02"}
+```
+
+Rates come from [Frankfurter](https://frankfurter.dev/). No API key is required.
+The response includes the rate's observation date; it is a reference rate, not
+a live trading quote. Actual rates and dates vary.
+
+Supply exactly one `from`, `to`, and `amount` parameter. Currency codes are
+case-insensitive three-letter codes supported by Frankfurter. Amounts must be
+unsigned decimals with up to 18 integral digits and six fractional digits.
+Zero is allowed; signs, exponents, and unknown query parameters are rejected.
+
+`amount`, `rate`, and `converted_amount` are decimal strings. The converted
+amount is rounded once to at most six fractional digits, with midpoint ties
+away from zero. Trailing fractional zeros are removed. This is calculator
+precision, not currency minor-unit rounding.
+
+Errors use `{"error":"..."}` JSON: invalid parameters, unavailable currency
+pairs, or arithmetic overflow return `400`; provider failures return `502`.
+Other methods on `/convert` return `405` with `Allow: GET`.
+The provider request times out after five seconds. Rates are not cached and
+there is no fallback provider, so conversions require outbound HTTPS access.
+
 Run formal verification with [Kani](https://model-checking.github.io/kani/):
 
 ```bash
