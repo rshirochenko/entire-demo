@@ -1,6 +1,8 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 
+mod conversion;
+
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,19 @@ impl HttpResponse {
 
 pub fn response_for(method: &str, target: &str) -> HttpResponse {
     let path = target.split(['?', '#']).next().unwrap_or(target);
+
+    if path == "/convert" {
+        if method != "GET" {
+            return HttpResponse {
+                status_code: 405,
+                reason_phrase: "Method Not Allowed",
+                body: r#"{"error":"Method Not Allowed"}"#.to_owned(),
+                allow_get: true,
+            };
+        }
+
+        return conversion::response_for(target);
+    }
 
     if path == "/ping" {
         if method == "GET" {
@@ -179,6 +194,48 @@ mod tests {
         assert_json_response(&response, 405, r#"{"error":"Method Not Allowed"}"#);
         assert_eq!(response.allow(), Some("GET"));
     }
+
+    #[test]
+    fn conversion_errors_use_the_real_connection_handler() {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        use std::thread;
+
+        for (request, status, message) in [
+            (
+                "GET /convert?from=USD&to=EUR&amount=-1 HTTP/1.1\r\n",
+                400,
+                "Invalid conversion parameters",
+            ),
+            (
+                "POST /convert?from=USD&to=EUR&amount=1 HTTP/1.1\r\n",
+                405,
+                "Method Not Allowed",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let server = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                super::handle_connection(stream).unwrap();
+            });
+            client.write_all(request.as_bytes()).unwrap();
+            client.shutdown(Shutdown::Write).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            server.join().unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{response}"
+            );
+            assert!(response.contains("Content-Type: application/json; charset=utf-8\r\n"));
+            assert_eq!(response.contains("Allow: GET\r\n"), status == 405);
+            assert!(response.ends_with(&format!(r#"{{"error":"{message}"}}"#)));
+        }
+    }
 }
 
 #[cfg(kani)]
@@ -205,6 +262,7 @@ mod verification {
         let target: [u8; 8] = kani::any();
         let target = String::from_utf8_lossy(&target);
         kani::assume(!target.starts_with("/ping"));
+        kani::assume(target != "/convert");
         let response = response_for("GET", &target);
         assert!(response.status_code() == 404);
     }
